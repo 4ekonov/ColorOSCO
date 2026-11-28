@@ -1,9 +1,11 @@
 Package: com.opcc.coloroscc
 Name: ColorOSCC
-Version: 1.1.0
+Version: 2.0.0
 Architecture: iphoneos-arm
-Description: Центр управления в стиле ColorOS 16 для iOS 15-17 (rootless)
+Description: ColorOS для iOS 15-17 (rootless): Центр управления, уведомления и Now Bar
 Maintainer: you
 Author: you
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader
+Conflicts: com.nowbarx.tweak
+Replaces: com.nowbarx.tweak

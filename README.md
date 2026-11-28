@@ -1,8 +1,5 @@
-# ColorOSCC 1.2 — Центр управления ColorOS 16 для iOS 15–17 (rootless)
-
+# ColorOSCC 2.0 — Центр управления + Уведомления + Now Bar (rootless, iOS 15–17)
+Карта файлов и словарь терминов — в `STRUCTURE.md`.
 Сборка: `make package FINALPACKAGE=1` или GitHub Actions (Actions → Artifacts).
-Нужен preferenceloader. Настройки: Настройки → ColorOSCC.
-
-Жест: свайп вниз от правой половины верхнего края — шторка с кнопками, от левой — стандартные уведомления.
-Нижний жест стокового ЦУ отключается (переключатель в настройках). Нужен респринг.
-Диагностика: /var/mobile/Documents/OPCC_methods.txt (методы системных классов) и OPCC_gestures.txt (найденные системные жесты шторки уведомлений).
+Нужен preferenceloader. Настройки: Настройки → ColorOSCC и Настройки → Now Bar.
+Заменяет отдельный пакет NowBarX (`com.nowbarx.tweak`).
