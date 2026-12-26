@@ -30,7 +30,7 @@ extern NSString *const OPCCNotifsChanged;
 + (void)attachPanelTo:(UIView *)host;                      // встроить панель в стандартную шторку (CSCoverSheetViewController.view)
 + (void)detachPanel;
 + (BOOL)lockOverlayVisible;
-+ (void)attachLockListTo:(UIView *)host above:(UIView *)ref capsuleTop:(CGFloat)top capsuleBottom:(CGFloat)bottom;   // встроить наш список в экран блокировки; top/bottom — рамка капсулы Now Bar в координатах окна (0 — капсулы нет): список идёт под неё, а у низа мягко размывается
++ (void)attachLockListTo:(UIView *)host above:(UIView *)ref;   // встроить наш список в экран блокировки поверх стандартного; внизу список уходит за нижние кнопки и мягко размывается
 + (void)detachLockList;
 @end
 

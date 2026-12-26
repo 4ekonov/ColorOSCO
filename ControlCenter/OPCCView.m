@@ -658,9 +658,10 @@ static void MRInit(void) {
 - (void)closeAnimated:(BOOL)callSystem {
     if (_closing) return; _closing = YES; [self hideMenu];
     NSInteger gen = _gen;
-    CGFloat H = self.bounds.size.height;
-    [UIView animateWithDuration:0.34 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self->_shade.transform = CGAffineTransformMakeTranslation(0, (self->_bottom ? 1 : -1) * H * 0.6); self->_shade.alpha = 0;
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height, ax = _bottom ? 0 : W, ay = _bottom ? H : 0;
+    CGAffineTransform to = CGAffineTransformMakeTranslation(ax, ay); to = CGAffineTransformScale(to, 0.92, 0.92); to = CGAffineTransformTranslate(to, -ax, -ay);
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self->_bg.alpha = 0; self->_content.alpha = 0; self->_content.transform = to; self->_shade.alpha = 0;
     } completion:^(BOOL f) { if (f && gen == self->_gen && callSystem && self.dismissBlock) self.dismissBlock(); }];
 }
 - (void)closeForSystemDismiss { [self closeAnimated:NO]; }
@@ -716,15 +717,18 @@ static void MRInit(void) {
     [_content setContentOffset:CGPointZero animated:NO];
     [self setNeedsLayout]; [self layoutIfNeeded]; [self refreshAll]; [_player refresh];
     [_timer invalidate]; _timer = [NSTimer scheduledTimerWithTimeInterval:2.0 target:self selector:@selector(refreshAll) userInfo:nil repeats:YES];
-    CGFloat H = self.bounds.size.height;
-    _gen++; _bottom = [OPCCActions bottomMode]; CGFloat dir = _bottom ? 1 : -1;   // iPhone с кнопкой: шторка выезжает снизу
-    [_shade.layer removeAllAnimations]; _panActive = NO;
-    _shade.alpha = 0; _shade.transform = CGAffineTransformMakeTranslation(0, dir * H * 0.6);
-    [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.92 initialSpringVelocity:0.4 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self->_shade.alpha = 1; self->_shade.transform = CGAffineTransformIdentity; } completion:nil];
+    CGFloat H = self.bounds.size.height, W = self.bounds.size.width;
+    _gen++; _bottom = [OPCCActions bottomMode];
+    // Как у стандартного Центра управления: содержимое разворачивается от угла (справа сверху; на iPhone с кнопкой — слева снизу) с проявлением, фон размывается плавно
+    CGFloat ax = _bottom ? 0 : W, ay = _bottom ? H : 0;
+    CGAffineTransform from = CGAffineTransformMakeTranslation(ax, ay); from = CGAffineTransformScale(from, 0.9, 0.9); from = CGAffineTransformTranslate(from, -ax, -ay);
+    [_shade.layer removeAllAnimations]; _panActive = NO; _shade.transform = CGAffineTransformIdentity; _shade.alpha = 1;
+    _bg.alpha = 0; _content.alpha = 0; _content.transform = from;
+    [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ self->_bg.alpha = 1; } completion:nil];
+    [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{ self->_content.alpha = 1; self->_content.transform = CGAffineTransformIdentity; } completion:nil];
     NSMutableArray *items = [NSMutableArray arrayWithObjects:_wifi,_bt,_player,_bright,_vol,_sim,_sound,nil]; [items addObjectsFromArray:_round];
     [items enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, BOOL *s) {
-        v.alpha = 0; v.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.9, 0.9), CGAffineTransformMakeTranslation(0, dir * -18));
+        v.alpha = 0; v.transform = CGAffineTransformMakeScale(0.94, 0.94);
         [UIView animateWithDuration:0.55 delay:0.04 + 0.018*i usingSpringWithDamping:0.78 initialSpringVelocity:0.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{ v.alpha = 1; v.transform = CGAffineTransformIdentity; } completion:nil];
     }];
 }

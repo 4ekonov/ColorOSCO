@@ -2,7 +2,6 @@
 //  ColorOSCC — единый твик (iOS 16, rootless). Карта файлов: см. STRUCTURE.md
 //   ControlCenter/   — «Центр управления» (шторка с кнопками, ползунками, плеером)
 //   Notifications/   — панель уведомлений (встроена в стандартную шторку), баннеры, список на экране блокировки
-//   NowBar/          — Now Bar (капсула на экране блокировки + боковые кнопки)
 //   Tweak.xm         — «хаб»: общий запуск, встраивание панели в стандартную шторку, список на локскрине,
 //                      скрытие стандартных баннеров, подмена Центра управления, сбор уведомлений
 //  Системные жесты НЕ трогаем: шторки открывает и двигает сама система.
@@ -32,17 +31,6 @@
 @end
 @interface SpringBoard : UIApplication - (void)_simulateHomeButtonPress; @end
 @interface CSCoverSheetViewController : UIViewController @end
-
-// Now Bar (модуль NowBar/NBHooks.x)
-// Tweak.xm компилируется как Objective-C++, а NowBar/NBHooks.x — как Objective-C: имена функций должны быть в стиле C
-#ifdef __cplusplus
-extern "C" {
-#endif
-extern void NBInstall(void);
-extern BOOL NBCapsuleRectInWindow(CGRect *outR);
-#ifdef __cplusplus
-}
-#endif
 
 static const void *kOPCC = &kOPCC;
 static BOOL gShadeVisible = NO;   // Центр управления показан
@@ -145,9 +133,7 @@ static void OPCCLockTick(void) {
     if (!want) { [OPCCNotifPanel detachLockList]; OPCCHideStockNotifList(NO); return; }
     UIView *stock = OPCCFindStockList();
     if (stock.superview) {
-        CGRect cap = CGRectZero; CGFloat ct = 0, cb = 0;
-        if (NBCapsuleRectInWindow(&cap)) { ct = cap.origin.y - 20; cb = CGRectGetMaxY(cap); }      // 20 — «выглядывающие» карточки стопки Now Bar
-        [OPCCNotifPanel attachLockListTo:stock.superview above:stock capsuleTop:ct capsuleBottom:cb];
+        [OPCCNotifPanel attachLockListTo:stock.superview above:stock];
         OPCCHideStockNotifList(YES);
     }
     else OPCCHideStockNotifList(NO);          // не нашли стандартный список — ничего не прячем
@@ -175,7 +161,7 @@ static void OPCCHideStockChildren(UIView *host) {
     if (!gHiddenByUs) gHiddenByUs = [NSHashTable weakObjectsHashTable];
     for (UIView *s in host.subviews) {
         NSString *cn = NSStringFromClass([s class]);
-        if ([cn hasPrefix:@"OPCC"] || [cn hasPrefix:@"NB"]) continue;       // наша панель и Now Bar остаются
+        if ([cn hasPrefix:@"OPCC"]) continue;                              // наша панель остаётся
         if (!s.hidden) { s.hidden = YES; [gHiddenByUs addObject:s]; }
     }
 }
@@ -190,22 +176,17 @@ static void OPCCPanelDetach(void) {
     if (!gPanelOn) return; gPanelOn = NO;
     [OPCCNotifPanel detachPanel]; OPCCRestoreStockChildren();
 }
-static void OPCCCoverWillAppear(UIViewController *vc) {
-    gCoverVC = vc;
-    if (![OPCCActions boolPref:@"customNotifications" def:YES]) return;
-    if (OPCCLocked() || gShadeVisible || gDismissing) return;                 // экран блокировки — работает список на локскрине
-    if (CACurrentMediaTime() - gUnlockedAt < 1.5) return;                      // анимация разблокировки
-    OPCCPanelAttach();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (OPCCLocked()) OPCCPanelDetach(); });   // это была блокировка телефона, а не шторка
-}
 
 #pragma mark - запуск таймеров
 static void OPCCStart(void) {
     [OPCCNotifPanel setDismissHandler:^{ OPCCDismissCover(YES); }];
     [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *tm) {         // состояние блокировки
-        if (OPCCLocked()) { gWasLocked = YES; return; }
+        if (OPCCLocked()) { gWasLocked = YES; OPCCPanelDetach(); return; }                   // экран блокировки: возвращаем стандартное содержимое, работает наш список на локскрине
         if (gWasLocked) { gWasLocked = NO; gUnlockedAt = CACurrentMediaTime(); OPCCHideStockNotifList(NO); }
         [OPCCNotifPanel detachLockList];                                                      // разблокировали — наш список на экране блокировки убираем сразу
+        // Телефон разблокирован: держим нашу панель внутри стандартной шторки. Так она подменяет шторку при ЛЮБОМ способе открытия
+        // (с края и от чёлки), а анимацию и жест ведёт сама система. Через 1,5 с после разблокировки — чтобы не показаться при её анимации.
+        if (!gPanelOn && gCoverVC.viewIfLoaded && CACurrentMediaTime() - gUnlockedAt > 1.5 && [OPCCActions boolPref:@"customNotifications" def:YES]) OPCCPanelAttach();
     }];
     [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *tm) {          // система может заново показать стандартное содержимое шторки
         if (gPanelOn && gCoverVC.viewIfLoaded) OPCCHideStockChildren(gCoverVC.view);
@@ -214,6 +195,7 @@ static void OPCCStart(void) {
         [OPCCActions syncPrefs]; [OPCCNotifStore setTestMode:[OPCCActions boolPref:@"testNotifs" def:NO]];
         OPCCLockTick();
         if (!OPCCCCPresented()) gShadeVisible = NO;
+        if (gPanelOn && ![OPCCActions boolPref:@"customNotifications" def:YES]) OPCCPanelDetach();
     }];
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *tm) { OPCCBannerTick(); }];
 }
@@ -291,10 +273,6 @@ static void OPCCStart(void) {
     %orig;
     gShadeVisible = YES;
     OPCCView *v = objc_getAssociatedObject(self, kOPCC);
-    UIWindow *w = self.view.window;
-    if (w && v.superview != w) {            // кладём нашу шторку прямо в окно, чтобы она не ехала снизу вместе со стоковой
-        [w addSubview:v]; v.frame = w.bounds;
-    }
     [self opcc_sync];
     [v present];
 }
@@ -312,15 +290,14 @@ static void OPCCStart(void) {
     gDismissing = NO; gShadeVisible = NO;
     OPCCView *v = objc_getAssociatedObject(self, kOPCC);
     [v stop];
-    if (v.superview != self.view) { [self.view addSubview:v]; v.frame = self.view.bounds; }
 }
 
 %end
 
-#pragma mark - панель уведомлений в стандартной шторке (хук экрана блокировки/шторки)
+#pragma mark - запоминаем контроллер стандартной шторки (экран блокировки / шторка уведомлений)
 %hook CSCoverSheetViewController
-- (void)viewWillAppear:(BOOL)animated { %orig; OPCCCoverWillAppear(self); }
-- (void)viewDidDisappear:(BOOL)animated { %orig; OPCCPanelDetach(); }
+- (void)viewDidLoad { %orig; gCoverVC = self; }
+- (void)viewWillAppear:(BOOL)animated { %orig; gCoverVC = self; }
 %end
 
 #pragma mark - инициализация
@@ -330,5 +307,4 @@ static void OPCCStart(void) {
     NSArray *fw = @[@"UserNotificationsKit", @"UserNotificationsUIKit", @"PlatterKit", @"MaterialKit", @"CoverSheet", @"BannerKit", @"SpringBoardUIServices", @"ControlCenterUI"];
     for (NSString *n in fw) dlopen([[NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@", n, n] UTF8String], RTLD_LAZY);
     %init;
-    NBInstall();      // Now Bar: свои хуки (группа NowBarHooks) и запуск источников данных
 }

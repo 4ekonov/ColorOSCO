@@ -360,7 +360,7 @@ static UIImage *AppIcon(NSString *b) {
     if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return [super gestureRecognizerShouldBegin:g];
     CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:self];
     if (_panGR && g == _panGR) {
-        if (_embedded || _closing || !(v.y < 0 && fabs(v.y) > fabs(v.x) * 1.3)) return NO;
+        if (_closing || !(v.y < 0 && fabs(v.y) > fabs(v.x) * 1.3)) return NO;
         CGFloat maxOff = _scroll.contentSize.height - _scroll.bounds.size.height;
         if (_scroll.scrollEnabled && maxOff > 1 && _scroll.contentOffset.y < maxOff - 2) return NO;
         return YES;
@@ -370,6 +370,10 @@ static UIImage *AppIcon(NSString *b) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { return YES; }
 - (void)panClose:(UIPanGestureRecognizer *)g {
     CGFloat H = MAX(1, self.bounds.size.height); CGPoint t = [g translationInView:self];
+    if (_embedded) {      // внутри стандартной шторки: сам вид не двигаем, по порогу закрываем шторку (анимацию закрытия ведёт система)
+        if (g.state == UIGestureRecognizerStateEnded && (t.y < -H * 0.06 || [g velocityInView:self].y < -500)) [OPCCNotifPanel hide];
+        return;
+    }
     if (g.state == UIGestureRecognizerStateBegan) { _panActive = YES; [_shade.layer removeAllAnimations]; }
     else if (g.state == UIGestureRecognizerStateChanged) {
         if (!_panActive || _closing) return;
@@ -479,12 +483,10 @@ static OPCCNotifView *gLockView;
 }
 + (void)detachPanel { if (gView.superview) [gView removeFromSuperview]; }
 + (BOOL)lockOverlayVisible { return gLockView.superview != nil; }
-+ (void)attachLockListTo:(UIView *)host above:(UIView *)ref capsuleTop:(CGFloat)top capsuleBottom:(CGFloat)bottom {
++ (void)attachLockListTo:(UIView *)host above:(UIView *)ref {
     if (!host.window) return;
     if (!gLockView) gLockView = [[OPCCNotifView alloc] initWithFrame:CGRectZero lock:YES];
-    CGRect b = [UIScreen mainScreen].bounds; CGFloat y0 = b.size.height * [OPCCActions lockListTop], yEnd, fade;
-    if (top > 0) { yEnd = MIN(b.size.height, bottom + 6); fade = MAX(90, (bottom - top) + 80); }    // под капсулу Now Bar, зона размытия — над ней и по её высоте
-    else { yEnd = b.size.height * 0.80; fade = 70; }
+    CGRect b = [UIScreen mainScreen].bounds; CGFloat y0 = b.size.height * [OPCCActions lockListTop], yEnd = b.size.height * 0.90, fade = 130;
     CGRect wf = CGRectMake(0, y0, b.size.width, MAX(150, yEnd - y0));
     CGRect f = [host convertRect:wf fromView:nil];
     BOOL fresh = gLockView.superview != host;
