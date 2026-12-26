@@ -22,17 +22,16 @@ extern NSString *const OPCCNotifsChanged;
 + (void)openNotif:(OPCCNotif *)n;      // открыть уведомление (действие по умолчанию или приложение)
 @end
 
-// Своя панель уведомлений в стиле ColorOS
+// Панель уведомлений в стиле ColorOS: встраивается в стандартную шторку (стандартный жест и анимацию ведёт система) + список на экране блокировки
 @interface OPCCNotifPanel : NSObject
-+ (void)show;
-+ (void)hide;
 + (BOOL)isShown;
-+ (void)setOnHide:(void (^)(void))block;   // вызывается, когда панель полностью скрыта
++ (void)hide;                                              // закрыть шторку уведомлений (через обработчик из Tweak.xm)
++ (void)setDismissHandler:(void (^)(void))block;
++ (void)attachPanelTo:(UIView *)host;                      // встроить панель в стандартную шторку (CSCoverSheetViewController.view)
++ (void)detachPanel;
 + (BOOL)lockOverlayVisible;
 + (void)attachLockListTo:(UIView *)host above:(UIView *)ref capsuleTop:(CGFloat)top capsuleBottom:(CGFloat)bottom;   // встроить наш список в экран блокировки; top/bottom — рамка капсулы Now Bar в координатах окна (0 — капсулы нет): список идёт под неё, а у низа мягко размывается
 + (void)detachLockList;
-+ (void)showMasked;     // показать панель с непрозрачной подложкой (пока уходит стандартная шторка)
-+ (void)unmask;
 @end
 
 // Всплывающие уведомления (капсулы поверх всего)

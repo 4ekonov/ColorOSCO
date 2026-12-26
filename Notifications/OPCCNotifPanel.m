@@ -67,18 +67,19 @@ static UIImage *AppIcon(NSString *b) {
 @end
 
 @implementation OPCCNotifCard {
-    UIView *_bgGroup, *_bodyBG, *_body, *_peek1, *_peek2; UIImageView *_icon, *_chevIv; UILabel *_app, *_title, *_msg, *_badgeL; OPCCNBtn *_badge, *_chev;
+    UIVisualEffectView *_bodyFX; CAShapeLayer *_sl1, *_sl2; UIView *_body; UIImageView *_icon, *_chevIv; UILabel *_app, *_title, *_msg, *_badgeL; OPCCNBtn *_badge, *_chev;
     NSMutableArray *_pills;
 }
 - (instancetype)initWithItems:(NSArray *)items collapsed:(BOOL)g mode:(NSInteger)m {
     if ((self = [super initWithFrame:CGRectZero])) {
         _items = items; _collapsedGroup = g; _chevMode = m; _pills = [NSMutableArray array];
-        // Фон рисуем одной группой: сплошные фигуры (слои стопки + карточка) и общая прозрачность на группу —
-        // так полупрозрачная карточка не просвечивает слои стопки, и «тёмного пояса» нет
-        _bgGroup = [UIView new]; _bgGroup.alpha = 0.40; _bgGroup.userInteractionEnabled = NO; _bgGroup.layer.allowsGroupOpacity = YES; [self addSubview:_bgGroup];
-        _peek2 = [UIView new]; _peek2.backgroundColor = W_(0.20, 1); _peek2.hidden = !g; [_bgGroup addSubview:_peek2];
-        _peek1 = [UIView new]; _peek1.backgroundColor = W_(0.10, 1); _peek1.hidden = !g; [_bgGroup addSubview:_peek1];
-        _bodyBG = [UIView new]; _bodyBG.backgroundColor = W_(0, 1); _bodyBG.layer.cornerCurve = kCACornerCurveContinuous; [_bgGroup addSubview:_bodyBG];
+        // Интерфейс — от ColorOS, а материал/прозрачность/цвета — как у стандартных уведомлений iOS 16 (системное размытие),
+        // чтобы карточки на экране блокировки, в шторке и во всплывающих баннерах выглядели одинаково
+        _sl2 = [CAShapeLayer layer]; _sl1 = [CAShapeLayer layer]; _sl1.hidden = _sl2.hidden = !g;
+        _sl1.fillColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor; _sl2.fillColor = [UIColor colorWithWhite:1 alpha:0.09].CGColor;
+        _sl1.fillRule = _sl2.fillRule = kCAFillRuleEvenOdd; [self.layer addSublayer:_sl2]; [self.layer addSublayer:_sl1];
+        _bodyFX = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+        _bodyFX.userInteractionEnabled = NO; _bodyFX.clipsToBounds = YES; _bodyFX.layer.cornerCurve = kCACornerCurveContinuous; [self addSubview:_bodyFX];
         _body = [UIView new]; _body.backgroundColor = [UIColor clearColor]; _body.userInteractionEnabled = NO; [self addSubview:_body];
         _icon = [UIImageView new]; _icon.clipsToBounds = YES; _icon.contentMode = UIViewContentModeScaleAspectFill; _icon.backgroundColor = W_(1, 0.2); [_body addSubview:_icon];
         _app = [UILabel new]; _app.textColor = W_(1, 0.72); [_body addSubview:_app];
@@ -102,7 +103,7 @@ static UIImage *AppIcon(NSString *b) {
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
     [UIView animateWithDuration:h ? 0.12 : 0.4 delay:0 usingSpringWithDamping:h ? 1 : 0.6 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-        animations:^{ CGAffineTransform tr = h ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity; self->_body.transform = tr; self->_bodyBG.transform = tr; } completion:nil];
+        animations:^{ CGAffineTransform tr = h ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity; self->_body.transform = tr; self->_bodyFX.transform = tr; } completion:nil];
 }
 - (CGFloat)heightOf:(NSString *)t font:(UIFont *)f width:(CGFloat)w {
     if (!t.length) return 0;
@@ -110,7 +111,7 @@ static UIImage *AppIcon(NSString *b) {
 }
 - (CGFloat)layoutForWidth:(CGFloat)w u:(CGFloat)u {
     OPCCNotif *n = _items.firstObject; CGFloat pad = 12*u, ic = 16*u, tw = w - 2*pad;
-    _bodyBG.layer.cornerRadius = 20*u;
+    _bodyFX.layer.cornerRadius = 20*u;
     _icon.image = AppIcon(n.bundleID); _icon.layer.cornerRadius = 4*u; _icon.frame = CGRectMake(pad, pad, ic, ic);
     for (UIView *p in _pills) [p removeFromSuperview]; [_pills removeAllObjects];
     _app.font = [UIFont systemFontOfSize:11*u];
@@ -118,13 +119,13 @@ static UIImage *AppIcon(NSString *b) {
     // Шапка раскрытой группы: «Приложение · N уведомлений ˄»
     if (_headerOnly) {
         _app.text = [NSString stringWithFormat:@"%@ · %lu %@", n.appName, (unsigned long)_items.count, Plural(_items.count, @"уведомление", @"уведомления", @"уведомлений")];
-        _title.hidden = _msg.hidden = YES; _badge.hidden = YES; _peek1.hidden = _peek2.hidden = YES;
+        _title.hidden = _msg.hidden = YES; _badge.hidden = YES; _sl1.hidden = _sl2.hidden = YES;
         CGFloat d = 20*u; _chev.hidden = NO; _chev.frame = CGRectMake(w - pad - d, pad - 2*u, d, d); _chev.layer.cornerRadius = d/2; _chevIv.frame = _chev.bounds;
         _chevIv.image = [NSym(@"chevron.up", 9*u, UIImageSymbolWeightBold) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         _app.frame = CGRectMake(pad + ic + 6*u, pad, w - 2*pad - ic - 12*u - d, ic);
-        CGFloat hh = pad * 2 + ic; _body.transform = CGAffineTransformIdentity; _bodyBG.transform = CGAffineTransformIdentity; _body.frame = CGRectMake(0, 0, w, hh); _bodyBG.frame = _body.frame; _bgGroup.frame = CGRectMake(0, 0, w, hh); return hh;
+        CGFloat hh = pad * 2 + ic; _body.transform = CGAffineTransformIdentity; _bodyFX.transform = CGAffineTransformIdentity; _body.frame = CGRectMake(0, 0, w, hh); _bodyFX.frame = _body.frame; return hh;
     }
-    _title.hidden = _msg.hidden = NO; _peek1.hidden = _peek2.hidden = !_collapsedGroup;
+    _title.hidden = _msg.hidden = NO; _sl1.hidden = _sl2.hidden = !_collapsedGroup;
     _app.text = [NSString stringWithFormat:@"%@ · %@", n.appName, RelTime(n.date)];
     CGFloat right = 0;
     if (_collapsedGroup) {
@@ -172,15 +173,18 @@ static UIImage *AppIcon(NSString *b) {
         y += ph;
     }
     y += pad;
-    _body.transform = CGAffineTransformIdentity; _bodyBG.transform = CGAffineTransformIdentity;
-    _body.frame = CGRectMake(0, 0, w, y); _bodyBG.frame = _body.frame;
-    if (_collapsedGroup) {
-        _peek1.frame = CGRectMake(8*u, y - 12*u, w - 16*u, 20*u); _peek1.layer.cornerRadius = 14*u;
-        _peek2.frame = CGRectMake(16*u, y - 12*u, w - 32*u, 26*u); _peek2.layer.cornerRadius = 14*u;
-        _bgGroup.frame = CGRectMake(0, 0, w, y + 14*u);
+    _body.transform = CGAffineTransformIdentity; _bodyFX.transform = CGAffineTransformIdentity;
+    _body.frame = CGRectMake(0, 0, w, y); _bodyFX.frame = _body.frame;
+    if (_collapsedGroup) {      // «слои стопки»: тонкие полоски под карточкой (без наложения на неё — поэтому нет тёмного пояса)
+        CGRect body = CGRectMake(0, 0, w, y);
+        CGRect p1 = CGRectMake(8*u, y - 4*u, w - 16*u, 12*u), p2 = CGRectMake(16*u, y - 4*u, w - 32*u, 18*u);
+        UIBezierPath *a1 = [UIBezierPath bezierPathWithRoundedRect:p1 cornerRadius:6*u];  [a1 appendPath:[UIBezierPath bezierPathWithRoundedRect:body cornerRadius:20*u]];   // слой 1 минус карточка
+        UIBezierPath *a2 = [UIBezierPath bezierPathWithRoundedRect:p2 cornerRadius:9*u];  [a2 appendPath:[UIBezierPath bezierPathWithRoundedRect:p1 cornerRadius:6*u]];     // слой 2 минус слой 1
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _sl1.frame = _sl2.frame = CGRectMake(0, 0, w, y + 14*u); _sl1.path = a1.CGPath; _sl2.path = a2.CGPath;
+        [CATransaction commit];
         return y + 14*u;
     }
-    _bgGroup.frame = CGRectMake(0, 0, w, y);
     return y;
 }
 @end
@@ -189,6 +193,8 @@ static UIImage *AppIcon(NSString *b) {
 @interface OPCCNotifView : UIView <UIGestureRecognizerDelegate>
 - (instancetype)initWithFrame:(CGRect)f lock:(BOOL)lock;
 @property (nonatomic) BOOL startMasked;
+@property (nonatomic) BOOL embedded;           // встроена в стандартную шторку: движение и закрытие ведёт система
+- (void)prepareEmbedded;
 @property (nonatomic) CGFloat fadeHeight;      // режим экрана блокировки: высота нижней зоны размытия (pt)
 - (void)setMasked:(BOOL)m animated:(BOOL)a;
 - (void)reload;
@@ -354,7 +360,7 @@ static UIImage *AppIcon(NSString *b) {
     if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return [super gestureRecognizerShouldBegin:g];
     CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:self];
     if (_panGR && g == _panGR) {
-        if (_closing || !(v.y < 0 && fabs(v.y) > fabs(v.x) * 1.3)) return NO;
+        if (_embedded || _closing || !(v.y < 0 && fabs(v.y) > fabs(v.x) * 1.3)) return NO;
         CGFloat maxOff = _scroll.contentSize.height - _scroll.bounds.size.height;
         if (_scroll.scrollEnabled && maxOff > 1 && _scroll.contentOffset.y < maxOff - 2) return NO;
         return YES;
@@ -426,6 +432,14 @@ static UIImage *AppIcon(NSString *b) {
 }
 
 #pragma mark анимации
+// Подготовка к показу внутри стандартной шторки (без собственной анимации выезда)
+- (void)prepareEmbedded {
+    _embedded = YES; _closing = NO; _panActive = NO; _suppress = NO; _gen++;
+    [_expGroups removeAllObjects]; [_expMsgs removeAllObjects];
+    [_shade.layer removeAllAnimations]; _shade.transform = CGAffineTransformIdentity; _shade.alpha = 1; _mask.alpha = 0;
+    _x.alpha = 1; _x.transform = CGAffineTransformIdentity;
+    [self reload]; [self setNeedsLayout];
+}
 - (void)setMasked:(BOOL)m animated:(BOOL)a {
     void (^b)(void) = ^{ self->_mask.alpha = m ? 0.94 : 0; };
     a ? [UIView animateWithDuration:0.3 animations:b] : b();
@@ -451,34 +465,24 @@ static UIImage *AppIcon(NSString *b) {
 }
 @end
 
-#pragma mark - панель и список на экране блокировки
+#pragma mark - панель в стандартной шторке и список на экране блокировки
 @implementation OPCCNotifPanel
-static UIWindow *gWin; static OPCCNotifView *gView; static BOOL gShown, gMaskedStart; static void (^gOnHide)(void);
+static OPCCNotifView *gView; static void (^gDismiss)(void);
 static OPCCNotifView *gLockView;
-+ (BOOL)isShown { return gShown; }
-+ (void)setOnHide:(void (^)(void))b { gOnHide = [b copy]; }
-+ (void)show {
-    if (gShown) return; gShown = YES;
-    if (!gWin) {
-        CGRect b = [UIScreen mainScreen].bounds;
-        gWin = [[UIWindow alloc] initWithFrame:b]; gWin.windowLevel = 3000;   // гарантированно выше приложений и рабочего стола
-        gWin.backgroundColor = [UIColor clearColor];
-        UIViewController *vc = [UIViewController new]; gView = [[OPCCNotifView alloc] initWithFrame:b]; vc.view = gView; gWin.rootViewController = vc;
-    }
-    gView.startMasked = gMaskedStart; gMaskedStart = NO;
-    gWin.hidden = NO; [gView present];
++ (BOOL)isShown { return gView.superview != nil; }
++ (void)setDismissHandler:(void (^)(void))b { gDismiss = [b copy]; }
++ (void)hide { if (gDismiss) gDismiss(); }
++ (void)attachPanelTo:(UIView *)host {
+    if (!host) return;
+    if (!gView) { gView = [[OPCCNotifView alloc] initWithFrame:host.bounds lock:NO]; gView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; }
+    if (gView.superview != host) { [gView removeFromSuperview]; gView.frame = host.bounds; [host addSubview:gView]; [gView prepareEmbedded]; }
 }
-+ (void)showMasked { if (gShown) return; gMaskedStart = YES; [self show]; }     // показать с непрозрачной подложкой, пока уходит стандартная шторка
-+ (void)unmask { [gView setMasked:NO animated:YES]; }
-+ (void)hide {
-    if (!gShown) return; gShown = NO;
-    [gView closeAnimated:^{ gWin.hidden = YES; if (gOnHide) gOnHide(); }];
-}
++ (void)detachPanel { if (gView.superview) [gView removeFromSuperview]; }
 + (BOOL)lockOverlayVisible { return gLockView.superview != nil; }
 + (void)attachLockListTo:(UIView *)host above:(UIView *)ref capsuleTop:(CGFloat)top capsuleBottom:(CGFloat)bottom {
     if (!host.window) return;
     if (!gLockView) gLockView = [[OPCCNotifView alloc] initWithFrame:CGRectZero lock:YES];
-    CGRect b = [UIScreen mainScreen].bounds; CGFloat y0 = b.size.height * 0.30, yEnd, fade;
+    CGRect b = [UIScreen mainScreen].bounds; CGFloat y0 = b.size.height * [OPCCActions lockListTop], yEnd, fade;
     if (top > 0) { yEnd = MIN(b.size.height, bottom + 6); fade = MAX(90, (bottom - top) + 80); }    // под капсулу Now Bar, зона размытия — над ней и по её высоте
     else { yEnd = b.size.height * 0.80; fade = 70; }
     CGRect wf = CGRectMake(0, y0, b.size.width, MAX(150, yEnd - y0));

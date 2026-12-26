@@ -1,43 +1,53 @@
 // ============================================================================
-//  ColorOSCC — единый твик. Карта файлов: см. STRUCTURE.md
+//  ColorOSCC — единый твик (iOS 16, rootless). Карта файлов: см. STRUCTURE.md
 //   ControlCenter/   — «Центр управления» (шторка с кнопками, ползунками, плеером)
-//   Notifications/   — панель уведомлений, всплывающие баннеры, список на экране блокировки
+//   Notifications/   — панель уведомлений (встроена в стандартную шторку), баннеры, список на экране блокировки
 //   NowBar/          — Now Bar (капсула на экране блокировки + боковые кнопки)
-//   Tweak.xm         — «хаб»: общий запуск, жесты открытия шторок, перехват стандартных шторок,
-//                      подмена Центра управления, сбор уведомлений
+//   Tweak.xm         — «хаб»: общий запуск, встраивание панели в стандартную шторку, список на локскрине,
+//                      скрытие стандартных баннеров, подмена Центра управления, сбор уведомлений
+//  Системные жесты НЕ трогаем: шторки открывает и двигает сама система.
 // ============================================================================
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <QuartzCore/QuartzCore.h>
-#import "OPCCView.h"
-#import "OPCCActions.h"
-#import "OPCCNotifications.h"
+#import "ControlCenter/OPCCView.h"
+#import "ControlCenter/OPCCActions.h"
+#import "Notifications/OPCCNotifications.h"
 
 @interface SBControlCenterController : NSObject
 + (id)sharedInstance;
 - (void)dismissAnimated:(BOOL)a;
-- (void)presentAnimated:(BOOL)a;
-- (void)presentAnimated:(BOOL)a completion:(id)c;
 - (BOOL)isPresented;
+@end
+@interface SBCoverSheetPresentationManager : NSObject
++ (id)sharedInstance; - (void)setCoverSheetPresented:(BOOL)p animated:(BOOL)a withCompletion:(id)c;
+@end
+@interface SBLockScreenManager : NSObject
++ (id)sharedInstance; - (BOOL)isUILocked;
 @end
 @interface CCUIModularControlCenterOverlayViewController : UIViewController
 - (void)opcc_sync;
 @end
-@interface SpringBoard : UIApplication @end
+@interface SpringBoard : UIApplication - (void)_simulateHomeButtonPress; @end
+@interface CSCoverSheetViewController : UIViewController @end
 
 // Now Bar (модуль NowBar/NBHooks.x)
 extern void NBInstall(void);
 extern BOOL NBCapsuleRectInWindow(CGRect *outR);
 
 static const void *kOPCC = &kOPCC;
-static const BOOL kInterceptStock = NO;   // старый способ «подменять» уже открытую стандартную шторку — выключен: стандартный жест забираем целиком (OPCCHijackTop)
-static BOOL gShadeVisible = NO;   // Центр управления показан — полосы жестов не должны перехватывать касания
-static BOOL gDismissing = NO;   // идёт закрытие шторки — повторное открытие в этот момент ломало статус-бар
-static BOOL gAllowCC = NO;   // YES только в момент, когда шторку открываем мы сами
+static BOOL gShadeVisible = NO;   // Центр управления показан
+static BOOL gDismissing = NO;     // идёт закрытие Центра управления — повторное открытие в этот момент ломало статус-бар
 
-#pragma mark - диагностика: список методов классов (поможет, если жест не сработает)
+#pragma mark - журнал и диагностика
+static void OPCCLog(NSString *line) {
+    static int n = 0; if (n++ > 200) return;
+    NSString *path = @"/var/mobile/Documents/OPCC_gestures.txt";
+    NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    [[old stringByAppendingFormat:@"%@\n", line] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 static void OPCCDumpNames(void) {
     NSString *path = @"/var/mobile/Documents/OPCC_classes.txt";
     if ([[NSFileManager defaultManager] fileExistsAtPath:path]) return;
@@ -61,80 +71,20 @@ static void OPCCDumpNames2(void) {
 static void OPCCDump(void) {
     OPCCDumpNames2();
     OPCCDumpNames();
-    NSString *path = @"/var/mobile/Documents/OPCC_methods.txt";
-    if ([[NSFileManager defaultManager] fileExistsAtPath:path]) return;
-    NSMutableString *o = [NSMutableString string];
-    for (NSString *cn in @[@"SBControlCenterController", @"SBSystemGestureManager", @"CCUIModularControlCenterOverlayViewController"]) {
-        Class c = NSClassFromString(cn);
-        if (!c) { [o appendFormat:@"\n== %@: класса нет\n", cn]; continue; }
-        for (int meta = 0; meta < 2; meta++) {
-            unsigned n = 0; Method *ms = class_copyMethodList(meta ? object_getClass(c) : c, &n);
-            [o appendFormat:@"\n== %@ (%@)\n", cn, meta ? @"class" : @"instance"];
-            for (unsigned i = 0; i < n; i++) [o appendFormat:@"%s\n", sel_getName(method_getName(ms[i]))];
-            free(ms);
-        }
-    }
-    [o writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+// Дерево видов стандартной шторки (чтобы подгонять подмену под конкретную версию iOS): /var/mobile/Documents/OPCC_tree.txt
+static void OPCCTreeLine(UIView *v, int depth, NSMutableString *o) {
+    if (depth > 5) return;
+    [o appendFormat:@"%*s%@ frame=%@ hidden=%d alpha=%.2f\n", depth * 2, "", NSStringFromClass([v class]), NSStringFromCGRect(v.frame), v.hidden, v.alpha];
+    for (UIView *s in v.subviews) OPCCTreeLine(s, depth + 1, o);
+}
+static void OPCCDumpTree(UIView *root) {
+    static BOOL done = NO; if (done || !root) return; done = YES;
+    NSMutableString *o = [NSMutableString stringWithFormat:@"Дерево видов CSCoverSheetViewController.view (iOS %@)\n", [UIDevice currentDevice].systemVersion];
+    OPCCTreeLine(root, 0, o); [o writeToFile:@"/var/mobile/Documents/OPCC_tree.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-#pragma mark - жест: свайп вниз от правой половины верхнего края
-@interface SBCoverSheetPresentationManager : NSObject
-+ (id)sharedInstance; - (BOOL)isPresented; - (void)setCoverSheetPresented:(BOOL)p animated:(BOOL)a withCompletion:(id)c;
-@end
-@interface SBLockScreenManager : NSObject
-+ (id)sharedInstance; - (BOOL)isUILocked;
-@end
-
-static NSHashTable *gCoverGRs;
-static UIWindow *gStrip, *gStripN;
-
-static void OPCCLog(NSString *line) {
-    static int n = 0; if (n++ > 200) return;
-    NSString *path = @"/var/mobile/Documents/OPCC_gestures.txt";
-    NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    [[old stringByAppendingFormat:@"%@\n", line] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
-
-// Собираем ВСЕ живые системные recognizer'ы SpringBoard (по окнам и по менеджеру жестов), а не только пойманные при создании
-static void OPCCCollect(UIView *v, NSMutableArray *out) {
-    for (UIGestureRecognizer *g in v.gestureRecognizers) [out addObject:g];
-    for (UIView *s in v.subviews) OPCCCollect(s, out);
-}
-static BOOL OPCCIsSystemGR(UIGestureRecognizer *g) {
-    NSString *gc = NSStringFromClass([g class]);
-    NSString *dc = g.delegate ? NSStringFromClass([g.delegate class]) : @"";
-    return [gc hasPrefix:@"SB"] || [gc hasPrefix:@"_SB"] || [gc hasPrefix:@"FB"] || [gc containsString:@"SystemGesture"] || [gc containsString:@"CoverSheet"]
-        || [dc hasPrefix:@"SB"] || [dc containsString:@"CoverSheet"] || [dc containsString:@"SystemGesture"];
-}
-static void OPCCScan(void) {
-    if (!gCoverGRs) gCoverGRs = [NSHashTable weakObjectsHashTable];
-    NSMutableArray *all = [NSMutableArray array];
-    NSArray *wins = nil; SEL ws = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
-    if ([UIWindow respondsToSelector:ws]) wins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], ws, YES, NO);
-    if (!wins) wins = [UIApplication sharedApplication].windows;
-    for (UIWindow *w in wins) { if (w == gStrip || w == gStripN) continue; OPCCCollect(w, all); }
-    @try {
-        id mgrCls = (id)objc_getClass("SBSystemGestureManager"); SEL mdm = NSSelectorFromString(@"mainDisplayManager");
-        id mgr = [mgrCls respondsToSelector:mdm] ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, mdm) : nil;
-        for (NSString *k in @[@"gestureRecognizers", @"_gestureRecognizers", @"allGestureRecognizers"]) {
-            @try { id arr = [mgr valueForKey:k]; if ([arr isKindOfClass:[NSArray class]]) [all addObjectsFromArray:arr]; else if ([arr isKindOfClass:[NSSet class]]) [all addObjectsFromArray:[arr allObjects]]; } @catch (__unused NSException *e) {}
-        }
-    } @catch (__unused NSException *e) {}
-    int found = 0;
-    for (UIGestureRecognizer *g in all) {
-        if (![g isKindOfClass:[UIGestureRecognizer class]] || !OPCCIsSystemGR(g)) continue;
-        if (![gCoverGRs containsObject:g]) {
-            [gCoverGRs addObject:g];
-            OPCCLog([NSString stringWithFormat:@"GR %@ | delegate=%@ | enabled=%d", NSStringFromClass([g class]), g.delegate ? NSStringFromClass([g.delegate class]) : @"-", g.enabled]);
-        }
-        found++;
-    }
-    OPCCLog([NSString stringWithFormat:@"scan: окон=%lu всего recognizer=%lu системных=%d", (unsigned long)wins.count, (unsigned long)all.count, found]);
-}
-static void OPCCSuppressCover(BOOL on) { for (UIGestureRecognizer *g in gCoverGRs.allObjects) g.enabled = !on; }
-
-static UILabel *gStatus;
-static void OPCCStatus(NSString *s) { OPCCLog(s); if (gStatus) gStatus.text = s; }
+#pragma mark - общие помощники
 static BOOL OPCCLocked(void) {
     id l = [objc_getClass("SBLockScreenManager") sharedInstance];
     if ([l respondsToSelector:@selector(isUILocked)]) return [l isUILocked];
@@ -142,51 +92,13 @@ static BOOL OPCCLocked(void) {
     if ([l respondsToSelector:s]) return ((BOOL (*)(id, SEL))objc_msgSend)(l, s);
     return NO;
 }
-static BOOL OPCCCoverPresented(void) { id c = [objc_getClass("SBCoverSheetPresentationManager") sharedInstance]; return [c respondsToSelector:@selector(isPresented)] && [c isPresented]; }
 static BOOL OPCCCCPresented(void) { id c = [objc_getClass("SBControlCenterController") sharedInstance]; return [c respondsToSelector:@selector(isPresented)] && [c isPresented]; }
-
-static void OPCCPresentCC(void) {
-    if (gDismissing) { OPCCStatus(@"ждём закрытия"); return; }
-    if (OPCCCCPresented()) return;
-    id cc = [objc_getClass("SBControlCenterController") sharedInstance];
-    gAllowCC = YES;
-    if ([cc respondsToSelector:@selector(presentAnimated:completion:)]) [cc presentAnimated:YES completion:nil];
-    else if ([cc respondsToSelector:@selector(presentAnimated:)]) [cc presentAnimated:YES];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ gAllowCC = NO; });
-}
-static void OPCCDismissCover(void) {
+// Закрыть стандартную шторку (по «✕», тапу по пустому месту, открытию приложения из карточки)
+static void OPCCDismissCover(BOOL animated) {
     id cs = [objc_getClass("SBCoverSheetPresentationManager") sharedInstance];
-    if ([cs respondsToSelector:@selector(setCoverSheetPresented:animated:withCompletion:)]) [cs setCoverSheetPresented:NO animated:NO withCompletion:nil];
-}
-// Когда палец отпущен: если система всё же открыла уведомления — закрываем их и открываем свою шторку
-static void OPCCRescue(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BOOL nc = OPCCCoverPresented(), cc = OPCCCCPresented(), lk = OPCCLocked();
-        OPCCStatus([NSString stringWithFormat:@"NC=%d CC=%d lock=%d", nc, cc, lk]);
-        if (cc) return;
-        if (nc && !lk) {
-            OPCCDismissCover();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ OPCCPresentCC(); OPCCStatus(@"NC закрыт, открываем CC"); });
-        } else { OPCCPresentCC(); OPCCStatus(@"открываем CC"); }
-    });
-}
-
-static NSInteger OPCCEdgesOf(UIGestureRecognizer *g) {
-    SEL s = NSSelectorFromString(@"edges");
-    @try { if ([g respondsToSelector:s]) return (NSInteger)((NSUInteger (*)(id, SEL))objc_msgSend)(g, s); } @catch (__unused NSException *e) {}
-    @try { id v = [g valueForKey:@"edges"]; if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue]; } @catch (__unused NSException *e) {}
-    return -1;
-}
-// Стандартная шторка уведомлений живёт в окне CoverSheet — на время нашей панели делаем это окно невидимым
-static void OPCCHideCoverWindows(BOOL hide) {
-    NSArray *wins = nil; SEL ws = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
-    if ([UIWindow respondsToSelector:ws]) wins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], ws, YES, NO);
-    if (!wins) wins = [UIApplication sharedApplication].windows;
-    for (UIWindow *w in wins) {
-        if (w == gStrip || w == gStripN) continue;
-        NSString *c = NSStringFromClass([w class]), *rc = w.rootViewController ? NSStringFromClass([w.rootViewController class]) : @"";
-        if ([c containsString:@"CoverSheet"] || [rc containsString:@"CoverSheet"]) { CGFloat target = hide ? 0 : 1; if (w.alpha != target) { w.alpha = target; OPCCLog([NSString stringWithFormat:@"cover window %@ alpha=%.0f", c, target]); } }
-    }
+    if ([cs respondsToSelector:@selector(setCoverSheetPresented:animated:withCompletion:)]) { [cs setCoverSheetPresented:NO animated:animated withCompletion:nil]; return; }
+    SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
+    if ([sb respondsToSelector:@selector(_simulateHomeButtonPress)]) [sb _simulateHomeButtonPress];      // запасной способ
 }
 static void OPCCWalk(UIView *v, void (^blk)(UIView *)) { blk(v); for (UIView *s in v.subviews) OPCCWalk(s, blk); }
 static NSArray *OPCCAllWindows(void) {
@@ -194,11 +106,13 @@ static NSArray *OPCCAllWindows(void) {
     if ([UIWindow respondsToSelector:ws]) wins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], ws, YES, NO);
     return wins ?: [UIApplication sharedApplication].windows;
 }
+
+#pragma mark - уведомления на экране блокировки (наш список поверх стандартного)
 // Стандартный список уведомлений на экране блокировки (самый большой NCNotificationList* scroll/collection view)
 static UIView *OPCCFindStockList(void) {
     __block UIView *best = nil; __block CGFloat bestA = 0;
     for (UIWindow *w in OPCCAllWindows()) {
-        NSString *wc = NSStringFromClass([w class]); if ([wc hasPrefix:@"OPCC"] || w == gStrip || w == gStripN) continue;
+        if ([NSStringFromClass([w class]) hasPrefix:@"OPCC"]) continue;
         OPCCWalk(w, ^(UIView *v) {
             NSString *c = NSStringFromClass([v class]);
             if ([c containsString:@"NCNotificationList"] && [v isKindOfClass:[UIScrollView class]]) { CGFloat a = v.bounds.size.width * v.bounds.size.height; if (a > bestA) { bestA = a; best = v; } }
@@ -218,7 +132,6 @@ static void OPCCHideStockNotifList(BOOL hide) {
         }
     } else if (gStockHidden) { gStockList.layer.mask = nil; gStockHidden = NO; }
 }
-// Наш список на экране блокировки встраиваем прямо в иерархию экрана блокировки поверх стандартного (а не в отдельное окно — оно оказывалось под ним)
 static void OPCCLockTick(void) {
     BOOL lk = OPCCLocked();
     BOOL want = lk && [OPCCNotifStore all].count > 0 && [OPCCActions boolPref:@"customNotifications" def:YES] && [OPCCActions boolPref:@"lockNotifications" def:YES];
@@ -232,170 +145,68 @@ static void OPCCLockTick(void) {
     }
     else OPCCHideStockNotifList(NO);          // не нашли стандартный список — ничего не прячем
 }
-// Стандартные баннеры-капсулы прячем: вместо них показываем свои
+
+#pragma mark - всплывающие баннеры: стандартные прячем, вместо них свои (OPCCBanner)
 static void OPCCBannerTick(void) {
     if (![OPCCActions boolPref:@"customNotifications" def:YES] || ![OPCCActions boolPref:@"customBanners" def:YES]) return;
     for (UIWindow *w in OPCCAllWindows()) {
         NSString *c = NSStringFromClass([w class]), *rc = w.rootViewController ? NSStringFromClass([w.rootViewController class]) : @"";
-        if ([c hasPrefix:@"OPCC"] || w == gStrip || w == gStripN) continue;
+        if ([c hasPrefix:@"OPCC"]) continue;
         if ([c containsString:@"Banner"] || [rc containsString:@"Banner"]) {
             if (w.alpha != 0) { w.alpha = 0; OPCCLog([NSString stringWithFormat:@"стандартный баннер скрыт: окно %@ / %@", c, rc]); }
         }
     }
 }
-static BOOL OPCCCoverAny(void) {
-    id c = [objc_getClass("SBCoverSheetPresentationManager") sharedInstance];
-    for (NSString *n in @[@"isPresented", @"isVisible", @"isInTransition", @"isTransitioning"]) {
-        SEL s = NSSelectorFromString(n);
-        if ([c respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(c, s)) return YES;
+
+#pragma mark - панель уведомлений: встроена в стандартную шторку
+// Стандартный жест «шторка сверху» остаётся нетронутым — система сама тянет шторку за пальцем. Мы только заменяем её содержимое:
+// кладём поверх свою панель (размытие, шапка, карточки, «✕») и прячем стандартное содержимое.
+static __weak UIViewController *gCoverVC; static BOOL gPanelOn;
+static CFTimeInterval gUnlockedAt = 0; static BOOL gWasLocked = YES;
+static NSHashTable *gHiddenByUs;
+static void OPCCHideStockChildren(UIView *host) {
+    if (!gHiddenByUs) gHiddenByUs = [NSHashTable weakObjectsHashTable];
+    for (UIView *s in host.subviews) {
+        NSString *cn = NSStringFromClass([s class]);
+        if ([cn hasPrefix:@"OPCC"] || [cn hasPrefix:@"NB"]) continue;       // наша панель и Now Bar остаются
+        if (!s.hidden) { s.hidden = YES; [gHiddenByUs addObject:s]; }
     }
-    return NO;
 }
-// Следим за стандартной шторкой уведомлений: она открывается и в приложениях (там наша полоса касаний не работает) — перехватываем и подменяем нашей
-static CFTimeInterval gUnlockedAt = 0; static BOOL gWasLocked = YES, gStockSeen = NO;
-static void OPCCWatch(void) {
-    BOOL lk = OPCCLocked();
-    if (lk) { gWasLocked = YES; return; }
-    [OPCCNotifPanel detachLockList];                 // разблокировали — наш список на экране блокировки сразу убираем
-    if (gWasLocked) { gWasLocked = NO; gUnlockedAt = CACurrentMediaTime(); OPCCHideStockNotifList(NO); }
+static void OPCCRestoreStockChildren(void) { for (UIView *s in gHiddenByUs.allObjects) s.hidden = NO; [gHiddenByUs removeAllObjects]; }
+static void OPCCPanelAttach(void) {
+    UIView *host = gCoverVC.viewIfLoaded; if (gPanelOn || !host) return;
+    OPCCDumpTree(host);
+    [OPCCNotifPanel attachPanelTo:host]; OPCCHideStockChildren(host); gPanelOn = YES;
+    OPCCLog(@"панель уведомлений встроена в шторку");
+}
+static void OPCCPanelDetach(void) {
+    if (!gPanelOn) return; gPanelOn = NO;
+    [OPCCNotifPanel detachPanel]; OPCCRestoreStockChildren();
+}
+static void OPCCCoverWillAppear(UIViewController *vc) {
+    gCoverVC = vc;
     if (![OPCCActions boolPref:@"customNotifications" def:YES]) return;
-    if (!kInterceptStock) return;
-    if (CACurrentMediaTime() - gUnlockedAt < 1.8 || gShadeVisible || gDismissing) return;   // сразу после разблокировки шторка тоже «в переходе»
-    BOOL any = OPCCCoverAny();
-    if (any && !gStockSeen && ![OPCCNotifPanel isShown]) { gStockSeen = YES; OPCCHideCoverWindows(YES); [OPCCNotifPanel showMasked]; OPCCLog(@"стандартная шторка перехвачена"); }
-    if (any && gStockSeen && OPCCCoverPresented()) {
-        OPCCDismissCover();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [OPCCNotifPanel unmask]; OPCCHideCoverWindows(NO); });
-    }
-    if (!any) { if (gStockSeen) [OPCCNotifPanel unmask]; gStockSeen = NO; }
+    if (OPCCLocked() || gShadeVisible || gDismissing) return;                 // экран блокировки — работает список на локскрине
+    if (CACurrentMediaTime() - gUnlockedAt < 1.5) return;                      // анимация разблокировки
+    OPCCPanelAttach();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (OPCCLocked()) OPCCPanelDetach(); });   // это была блокировка телефона, а не шторка
 }
 
-static void OPCCShowNotifs(void) {
-    if (OPCCLocked() || [OPCCNotifPanel isShown]) return;      // на экране блокировки остаётся стандартная панель
-    OPCCHideCoverWindows(YES);
-    [OPCCNotifPanel show]; OPCCStatus(@"панель уведомлений");
-}
-static void OPCCRescueNotifs(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (OPCCLocked()) return;
-        BOOL nc = OPCCCoverPresented();
-        OPCCStatus([NSString stringWithFormat:@"NC=%d panel=%d", nc, [OPCCNotifPanel isShown]]);
-        if (nc) OPCCDismissCover();
-        if (![OPCCNotifPanel isShown]) { OPCCHideCoverWindows(YES); [OPCCNotifPanel show]; }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ OPCCHideCoverWindows(NO); });
-    });
-}
-
-@interface OPCCStripView : UIView { CGPoint _start; BOOL _fired; }
-@property (nonatomic) NSInteger kind;   // 0 — Центр управления, 1 — уведомления
-@end
-@implementation OPCCStripView
-- (void)flash:(BOOL)on {
-    if (![OPCCActions boolPref:@"debugStrip" def:YES]) { self.backgroundColor = [UIColor clearColor]; return; }
-    self.backgroundColor = on ? [UIColor colorWithRed:1 green:0 blue:0 alpha:0.45] : [UIColor colorWithRed:1 green:0 blue:0 alpha:0.12];
-}
-- (void)touchesBegan:(NSSet *)ts withEvent:(UIEvent *)e {
-    _start = [[ts anyObject] locationInView:nil]; _fired = NO;
-    [self flash:YES]; OPCCLog([NSString stringWithFormat:@"touchesBegan x=%.0f y=%.0f", _start.x, _start.y]);
-    if (_kind == 1 && OPCCLocked()) { [super touchesBegan:ts withEvent:e]; return; }   // экран блокировки: пусть работает стандартная панель
-    [super touchesBegan:ts withEvent:e];
-}
-- (void)touchesMoved:(NSSet *)ts withEvent:(UIEvent *)e {
-    [super touchesMoved:ts withEvent:e];
-    CGPoint p = [[ts anyObject] locationInView:nil]; CGFloat dy = p.y - _start.y, dx = p.x - _start.x;
-    if (!_fired && dy > 6 && dy > fabs(dx)) {
-        if (_kind == 1 && OPCCLocked()) return;
-        _fired = YES;
-        if (_kind == 1) OPCCShowNotifs(); else { OPCCPresentCC(); OPCCStatus(@"свайп: просим CC"); }
-    }
-}
-- (void)finish { [self flash:NO]; }
-- (void)touchesEnded:(NSSet *)ts withEvent:(UIEvent *)e { [super touchesEnded:ts withEvent:e]; if (_fired) { if (_kind == 1) OPCCRescueNotifs(); else OPCCRescue(); } [self performSelector:@selector(finish) withObject:nil afterDelay:0.3]; }
-- (void)touchesCancelled:(NSSet *)ts withEvent:(UIEvent *)e {
-    OPCCLog(@"touchesCancelled (система забрала касание)");
-    CGPoint p = [[ts anyObject] locationInView:nil];
-    // В приложениях система отбирает касание сразу, ещё до заметного движения — это и есть её жест «шторка сверху», поэтому отмену тоже считаем свайпом
-    if (!_fired && !(_kind == 1 && OPCCLocked())) { _fired = YES; OPCCLog(@"отмена касания = свайп"); if (_kind == 1) OPCCShowNotifs(); else OPCCPresentCC(); }
-    if (_fired) { if (_kind == 1) OPCCRescueNotifs(); else OPCCRescue(); }   // система отобрала касание — доводим дело до конца сами
-    [super touchesCancelled:ts withEvent:e]; [self performSelector:@selector(finish) withObject:nil afterDelay:0.3];
-}
-@end
-
-#pragma mark - системный жест «шторка сверху»: забираем целиком
-// Стандартный распознаватель верхнего края остаётся ВКЛЮЧЁННЫМ (в приложениях работает только он — наша полоса касаний там не получает касаний),
-// но все его стандартные действия убираем и ставим свои: вместо стандартной шторки открывается наша панель (или Центр управления справа сверху).
-@interface OPCCTopEdgeHandler : NSObject
-- (void)edge:(UIGestureRecognizer *)g;
-@end
-@implementation OPCCTopEdgeHandler
-- (void)edge:(UIGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan && g.state != UIGestureRecognizerStateChanged) return;
-    static CFTimeInterval last = 0; CFTimeInterval now = CACurrentMediaTime();
-    if (now - last < 0.7) return;                                        // один раз на жест
-    if (OPCCLocked() || gShadeVisible || gDismissing || [OPCCNotifPanel isShown]) return;
-    last = now;
-    CGPoint p = [g locationInView:nil]; BOOL right = p.x > [UIScreen mainScreen].bounds.size.width * 0.5;
-    OPCCLog([NSString stringWithFormat:@"верхний жест (перехваченный): x=%.0f справа=%d", p.x, right]);
-    if (![OPCCActions bottomMode] && right && [OPCCActions boolPref:@"topRightGesture" def:YES]) OPCCPresentCC();
-    else OPCCShowNotifs();
-}
-@end
-static NSHashTable *gHijacked; static OPCCTopEdgeHandler *gEdgeHandler;
-static void OPCCHijackTop(void) {
-    if (![OPCCActions boolPref:@"customNotifications" def:YES]) return;
-    if (![OPCCActions bottomMode] && ![OPCCActions boolPref:@"topRightGesture" def:YES]) return;
-    if (!gHijacked) { gHijacked = [NSHashTable weakObjectsHashTable]; gEdgeHandler = [OPCCTopEdgeHandler new]; }
-    NSMutableArray *all = [NSMutableArray array];
-    for (UIWindow *w in OPCCAllWindows()) { if (w == gStrip || w == gStripN) continue; OPCCCollect(w, all); }
-    @try {
-        id mgrCls = (id)objc_getClass("SBSystemGestureManager"); SEL mdm = NSSelectorFromString(@"mainDisplayManager");
-        id mgr = [mgrCls respondsToSelector:mdm] ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, mdm) : nil;
-        for (NSString *k in @[@"gestureRecognizers", @"_gestureRecognizers", @"allGestureRecognizers"]) {
-            @try { id arr = [mgr valueForKey:k]; if ([arr isKindOfClass:[NSArray class]]) [all addObjectsFromArray:arr]; else if ([arr isKindOfClass:[NSSet class]]) [all addObjectsFromArray:[arr allObjects]]; } @catch (__unused NSException *e) {}
-        }
-    } @catch (__unused NSException *e) {}
-    for (UIGestureRecognizer *g in all) {
-        if (![g isKindOfClass:[UIGestureRecognizer class]] || !OPCCIsSystemGR(g)) continue;
-        if (OPCCEdgesOf(g) != (NSInteger)UIRectEdgeTop || [gHijacked containsObject:g]) continue;
-        [g removeTarget:nil action:NULL];                                  // стандартное действие (открыть шторку) убираем
-        [g addTarget:gEdgeHandler action:@selector(edge:)];                // ставим своё
-        g.enabled = YES; [gHijacked addObject:g];
-        OPCCLog([NSString stringWithFormat:@"ПЕРЕХВАЧЕН верхний жест: %@ | delegate=%@", NSStringFromClass([g class]), g.delegate ? NSStringFromClass([g.delegate class]) : @"-"]);
-    }
-}
-
-@interface OPCCStripWindow : UIWindow @end
-@implementation OPCCStripWindow
-- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { if (gShadeVisible || [OPCCNotifPanel isShown]) return nil; return [super hitTest:p withEvent:e]; }
-@end
-
-static UIWindow *OPCCMakeStrip(CGRect f, NSInteger kind, BOOL label) {
-    UIWindow *w = [[OPCCStripWindow alloc] initWithFrame:f];
-    w.windowLevel = 100000; w.backgroundColor = [UIColor clearColor];
-    UIViewController *vc = [UIViewController new];
-    OPCCStripView *sv = [[OPCCStripView alloc] initWithFrame:w.bounds]; sv.kind = kind; vc.view = sv; [sv flash:NO]; w.rootViewController = vc;
-    if (label && [OPCCActions boolPref:@"debugStrip" def:YES]) {
-        gStatus = [[UILabel alloc] initWithFrame:CGRectInset(sv.bounds, 4, 0)]; gStatus.font = [UIFont boldSystemFontOfSize:8]; gStatus.textColor = [UIColor whiteColor];
-        gStatus.numberOfLines = 2; gStatus.userInteractionEnabled = NO; gStatus.text = @"OPCC готов"; [sv addSubview:gStatus];
-    }
-    w.hidden = NO; return w;
-}
-static void OPCCInstallStrips(void) {
-    CGRect sb = [UIScreen mainScreen].bounds; CGFloat W = sb.size.width; BOOL bottom = [OPCCActions bottomMode];
-    // Центр управления: на iPhone с чёлкой — сверху справа; на iPhone с кнопкой остаётся стандартный жест снизу
-    if (!gStrip && !bottom && [OPCCActions boolPref:@"topRightGesture" def:YES]) gStrip = OPCCMakeStrip(CGRectMake(W * 0.5, 0, W * 0.5, 28), 0, YES);
-    // Уведомления: сверху слева (на iPhone с кнопкой — по всей ширине)
-    if (!gStripN && [OPCCActions boolPref:@"customNotifications" def:YES]) gStripN = OPCCMakeStrip(bottom ? CGRectMake(0, 0, W, 28) : CGRectMake(0, 0, W * 0.5, 28), 1, bottom);
-    OPCCLog(@"полосы жестов установлены");
-    OPCCHijackTop();
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *tm) { OPCCHijackTop(); }];
-    [OPCCNotifPanel setOnHide:^{ OPCCHideCoverWindows(NO); }];
-    [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer *tm) { OPCCWatch(); }];
+#pragma mark - запуск таймеров
+static void OPCCStart(void) {
+    [OPCCNotifPanel setDismissHandler:^{ OPCCDismissCover(YES); }];
+    [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *tm) {         // состояние блокировки
+        if (OPCCLocked()) { gWasLocked = YES; return; }
+        if (gWasLocked) { gWasLocked = NO; gUnlockedAt = CACurrentMediaTime(); OPCCHideStockNotifList(NO); }
+        [OPCCNotifPanel detachLockList];                                                      // разблокировали — наш список на экране блокировки убираем сразу
+    }];
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *tm) {          // система может заново показать стандартное содержимое шторки
+        if (gPanelOn && gCoverVC.viewIfLoaded) OPCCHideStockChildren(gCoverVC.view);
+    }];
     [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *tm) {
         [OPCCActions syncPrefs]; [OPCCNotifStore setTestMode:[OPCCActions boolPref:@"testNotifs" def:NO]];
         OPCCLockTick();
         if (!OPCCCCPresented()) gShadeVisible = NO;
-        if (![OPCCNotifPanel isShown]) OPCCHideCoverWindows(NO);                  // страховка: окно шторки не должно остаться невидимым
     }];
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *tm) { OPCCBannerTick(); }];
 }
@@ -415,33 +226,8 @@ static void OPCCInstallStrips(void) {
 %hook SpringBoard
 - (void)applicationDidFinishLaunching:(id)app {
     %orig;
-    dispatch_async(dispatch_get_main_queue(), ^{ OPCCInstallStrips(); OPCCDump(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ OPCCStart(); OPCCDump(); });
 }
-%end
-
-#pragma mark - отключение стандартного жеста Центра управления (снизу)
-%hook SBControlCenterController
-- (BOOL)_shouldAllowControlCenterGesture {
-    if (gDismissing) return NO;
-    if (![OPCCActions bottomMode] && !gAllowCC && [OPCCActions boolPref:@"disableBottomGesture" def:YES]) return NO;
-    return %orig;
-}
-%end
-
-#pragma mark - стиль уведомлений (тёмные полупрозрачные скруглённые карточки)
-@interface NCNotificationShortLookView : UIView @end
-@interface NCNotificationLongLookView : UIView @end
-static void OPCCStyleCard(UIView *v) {
-    if (![OPCCActions boolPref:@"styleNotifications" def:YES]) return;
-    v.layer.cornerRadius = 22; v.layer.cornerCurve = kCACornerCurveContinuous;
-    v.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.6];
-    for (UIView *s in v.subviews) if ([NSStringFromClass([s class]) containsString:@"MaterialView"]) s.hidden = YES;
-}
-%hook NCNotificationShortLookView
-- (void)layoutSubviews { %orig; OPCCStyleCard((UIView *)self); }
-%end
-%hook NCNotificationLongLookView
-- (void)layoutSubviews { %orig; OPCCStyleCard((UIView *)self); }
 %end
 
 #pragma mark - переключатель звука
@@ -524,28 +310,15 @@ static void OPCCStyleCard(UIView *v) {
 
 %end
 
-#pragma mark - перехват «Центра уведомлений» (стандартная шторка) по появлению CoverSheet
-// Раньше перехват опирался на методы SBCoverSheetPresentationManager, которых на iOS 15.8 может не быть. Класс CSCoverSheetViewController точно есть (его использует и Now Bar).
-static void OPCCCoverAppeared(void) {
-    if (!kInterceptStock || ![OPCCActions boolPref:@"customNotifications" def:YES]) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{      // чуть ждём: при блокировке телефона экран блокировки тоже «появляется»
-        if (OPCCLocked() || gShadeVisible || gDismissing || [OPCCNotifPanel isShown]) return;
-        if (CACurrentMediaTime() - gUnlockedAt < 1.8) return;           // анимация разблокировки
-        OPCCHideCoverWindows(YES); [OPCCNotifPanel showMasked]; OPCCLog(@"шторка уведомлений перехвачена (CSCoverSheetViewController)");
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            OPCCDismissCover();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [OPCCNotifPanel unmask]; OPCCHideCoverWindows(NO); });
-        });
-    });
-}
-@interface CSCoverSheetViewController : UIViewController @end
+#pragma mark - панель уведомлений в стандартной шторке (хук экрана блокировки/шторки)
 %hook CSCoverSheetViewController
-- (void)viewWillAppear:(BOOL)animated { %orig; OPCCCoverAppeared(); }
+- (void)viewWillAppear:(BOOL)animated { %orig; OPCCCoverWillAppear(self); }
+- (void)viewDidDisappear:(BOOL)animated { %orig; OPCCPanelDetach(); }
 %end
 
 #pragma mark - инициализация
 // Классы уведомлений лежат в приватных фреймворках, которые могут быть ещё не загружены к моменту старта твика —
-// тогда хуки на них молча не ставились (поэтому стиль не применялся к баннерам и экрану блокировки).
+// тогда хуки на них молча не ставились.
 %ctor {
     NSArray *fw = @[@"UserNotificationsKit", @"UserNotificationsUIKit", @"PlatterKit", @"MaterialKit", @"CoverSheet", @"BannerKit", @"SpringBoardUIServices", @"ControlCenterUI"];
     for (NSString *n in fw) dlopen([[NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@", n, n] UTF8String], RTLD_LAZY);
