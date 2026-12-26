@@ -19,7 +19,7 @@ ColorOSCC_FILES = Tweak.xm \
 
 ColorOSCC_FRAMEWORKS = UIKit QuartzCore MediaPlayer AVFoundation CoreLocation AudioToolbox
 ColorOSCC_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-function -Wno-unguarded-availability-new -Wno-error \
-	-DNB_DEBUG=1 -IControlCenter -INotifications -INowBar
+	-DNB_DEBUG=1 -I. -IControlCenter -INotifications -INowBar
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
