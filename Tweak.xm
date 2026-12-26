@@ -34,8 +34,15 @@
 @interface CSCoverSheetViewController : UIViewController @end
 
 // Now Bar (модуль NowBar/NBHooks.x)
+// Tweak.xm компилируется как Objective-C++, а NowBar/NBHooks.x — как Objective-C: имена функций должны быть в стиле C
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void NBInstall(void);
 extern BOOL NBCapsuleRectInWindow(CGRect *outR);
+#ifdef __cplusplus
+}
+#endif
 
 static const void *kOPCC = &kOPCC;
 static BOOL gShadeVisible = NO;   // Центр управления показан
