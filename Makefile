@@ -20,3 +20,9 @@ ColorOSCC_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-variable 
 	-I. -IControlCenter -INotifications
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+# Страховка от остатков старых файлов в репозитории: пакет не должен содержать ничего от отдельного твика NowBarX
+# (иначе dpkg отказывается ставить: «trying to overwrite ... NowBarX.plist, which is also in package com.nowbarx.tweak»)
+before-package::
+	$(ECHO_NOTHING)rm -f $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/PreferenceLoader/Preferences/NowBarX.plist$(ECHO_END)
+	$(ECHO_NOTHING)rm -rf $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/PreferenceBundles/nowbarxprefs.bundle$(ECHO_END)

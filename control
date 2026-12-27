@@ -1,6 +1,6 @@
 Package: com.opcc.coloroscc
 Name: ColorOSCC
-Version: 2.2.0
+Version: 2.2.1
 Architecture: iphoneos-arm
 Description: ColorOS для iOS 16 (rootless): Центр управления и уведомления
 Maintainer: you
